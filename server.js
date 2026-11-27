@@ -16,6 +16,16 @@ const SECRET = process.env.PREMIUM_SECRET || '';
 const TMP = os_tmp();
 const PREMIUM = new Set([137, 248, 299, 303, 399, 400, 401, 402, 407, 408]);
 
+// Render dashboard'da YT_COOKIES secret olarak eklenirse yt-dlp girişli oturumu kullanır.
+const COOKIE_FILE = path.join('/app', 'cookies.txt');
+try {
+  if (process.env.YT_COOKIES) {
+    fs.writeFileSync(COOKIE_FILE, process.env.YT_COOKIES.replace(/\\n/g, '\n'), { mode: 0o600 });
+  }
+} catch (e) {
+  console.error('cookies yazilamadi:', e.message);
+}
+
 function os_tmp() {
   try { return require('os').tmpdir(); } catch (_) { return '/tmp'; }
 }
@@ -67,6 +77,18 @@ const server = http.createServer(async (req, res) => {
     cors(res, 200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({ ok: true, uptime: process.uptime() }));
   }
+  if (u.pathname === '/envcheck') {
+    cors(res, 200, { 'Content-Type': 'application/json' });
+    let lines = 0;
+    try { lines = fs.readFileSync(COOKIE_FILE, 'utf8').split('\n').filter(Boolean).length; } catch (_) {}
+    return res.end(JSON.stringify({
+      ok: true,
+      envSet: !!process.env.YT_COOKIES,
+      envLen: (process.env.YT_COOKIES || '').length,
+      cookieFile: fs.existsSync(COOKIE_FILE),
+      cookieLines: lines,
+    }));
+  }
   if (u.pathname !== '/download') {
     cors(res, 404, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({ error: 'Not found' }));
@@ -76,6 +98,7 @@ const server = http.createServer(async (req, res) => {
   const itag = Number(u.searchParams.get('itag') || 0);
   const title = safeName(u.searchParams.get('title') || 'video');
   const height = Number(u.searchParams.get('height') || 0);
+  const debug = u.searchParams.get('debug') === '1';
   if (!/^[A-Za-z0-9_-]{11}$/.test(id) || !itag) {
     cors(res, 400, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({ error: 'Gecersiz istek.' }));
@@ -87,14 +110,16 @@ const server = http.createServer(async (req, res) => {
 
   const prefix = path.join(TMP, `ytv_${id}_${itag}_${Date.now()}`);
   try {
-    await runYtDlp([
-      '--no-playlist',
-      '--extractor-args', `youtubepot-bgutilhttp:base_url=${process.env.POT_URL || 'http://127.0.0.1:4416'}`,
-      '--no-check-certificates',
-      '-f', String(itag),
-      '-o', `${prefix}.%(ext)s`,
-      `https://www.youtube.com/watch?v=${id}`,
-    ]);
+    const args = ['--no-playlist'];
+    if (!fs.existsSync(COOKIE_FILE)) {
+      // Çerez yoksa POT gerekir; çerez varsa girişli oturum yeterli.
+      args.push('--extractor-args', `youtubepot-bgutilhttp:base_url=${process.env.POT_URL || 'http://127.0.0.1:4416'}`);
+    }
+    args.push('--no-check-certificates', '--remote-components', 'ejs:github');
+    if (fs.existsSync(COOKIE_FILE)) args.push('--cookies', COOKIE_FILE);
+    if (debug) args.push('--verbose');
+    args.push('-f', String(itag), '-o', `${prefix}.%(ext)s`, `https://www.youtube.com/watch?v=${id}`);
+    await runYtDlp(args);
     const files = fs.readdirSync(TMP).filter((f) => f.startsWith(path.basename(prefix) + '.'));
     if (!files.length) throw new Error('Dosya olusturulamadi.');
     const file = path.join(TMP, files.sort((a, b) => fs.statSync(path.join(TMP, b)).size - fs.statSync(path.join(TMP, a)).size)[0]);
@@ -110,7 +135,7 @@ const server = http.createServer(async (req, res) => {
     res.on('close', () => { try { fs.unlinkSync(file); } catch (_) {} });
   } catch (e) {
     cors(res, 502, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: String((e && e.message) || e).slice(0, 300) }));
+    res.end(JSON.stringify({ error: String((e && e.message) || e).slice(0, debug ? 8000 : 300) }));
     try { fs.readdirSync(TMP).filter((f) => f.startsWith(path.basename(prefix))).forEach((f) => fs.unlinkSync(path.join(TMP, f))); } catch (_) {}
   }
 });
