@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: yt-download-engine
+    runtime: docker
+    plan: free
+    region: frankfurt
+    envVars:
+      - key: PREMIUM_SECRET
+        value: ytv_hmac_9f4c2a7e6b1d8f305c47a92e6d3b810f
+      - key: PORT
+        value: 10000
+    healthCheckPath: /ping
