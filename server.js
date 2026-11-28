@@ -19,9 +19,9 @@ const crypto = require('crypto');
 
 // Hangi surumun calistigini logdan tek bakista anlamak icin.
 try {
-  console.log(`yt-engine v4 starting (server.js bytes=${fs.statSync(__filename).size})`);
+  console.log(`yt-engine v5 starting (server.js bytes=${fs.statSync(__filename).size})`);
 } catch (_) {
-  console.log('yt-engine v4 starting');
+  console.log('yt-engine v5 starting');
 }
 process.on('uncaughtException', (e) => console.error('UNCAUGHT', e && e.stack || e));
 process.on('unhandledRejection', (e) => console.error('UNHANDLED', e && e.stack || e));
@@ -180,6 +180,9 @@ function friendlyYtDlpError(raw) {
   if (/Requested format is not available|No video formats found|no suitable format/i.test(s)) {
     return 'Bu kalite bu video icin mevcut degil. Baska bir kalite sec.';
   }
+  if (/Sign in to confirm|confirm you.{0,3}re not a bot/i.test(s)) {
+    return 'YouTube bu istegi dogrulayamadi. Birkac dakika sonra tekrar dene.';
+  }
   if (/Private video|Video unavailable|not available in your country|has been removed/i.test(s)) {
     return 'Video ozel, kaldirilmis veya bu ulkede kullanilamiyor.';
   }
@@ -188,9 +191,6 @@ function friendlyYtDlpError(raw) {
   }
   if (/ffmpeg|Postprocessing|audio conversion/i.test(s)) {
     return 'Ses donusturme basarisiz oldu. Video olarak indirmeyi dene.';
-  }
-  if (/Sign in to confirm|confirm you.{0,3}re not a bot/i.test(s)) {
-    return 'YouTube bu istegi dogrulayamadi. Birkac dakika sonra tekrar dene.';
   }
   if (/Unable to download|HTTP Error 403|fragment/i.test(s)) {
     return 'YouTube akisi reddetti. Birkac dakika sonra tekrar dene.';
@@ -233,7 +233,7 @@ const server = http.createServer(async (req, res) => {
     cors(res, 200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({
       ok: true,
-      version: 4,
+      version: 5,
       uptime: process.uptime(),
       secret: !!SECRET,
       cookie: fs.existsSync(COOKIE_FILE),
@@ -316,8 +316,8 @@ const server = http.createServer(async (req, res) => {
     authModes.push({ cookies: false, pot: true });
     if (hasCookie) authModes.push({ cookies: false, pot: false });
 
-    // Ses format listesi istemciye gore degisebiliyor; video icin tek istemci yeter.
-    const clientModes = mode === 'audio' ? ['', 'android,web', 'web,mweb'] : [''];
+    // Ses format listesi istemciye gore degisebiliyor; video icin de istemci yedekleri var.
+    const clientModes = ['', 'android,web', 'web,mweb'];
 
     const attempts = [];
     for (const a of authModes) for (const client of clientModes) attempts.push({ ...a, client });
@@ -395,4 +395,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log('download engine v4 ready on ' + PORT));
+server.listen(PORT, '0.0.0.0', () => console.log('download engine v5 ready on ' + PORT));
