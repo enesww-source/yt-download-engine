@@ -19,9 +19,9 @@ const crypto = require('crypto');
 
 // Hangi surumun calistigini logdan tek bakista anlamak icin.
 try {
-  console.log(`yt-engine v9 starting (server.js bytes=${fs.statSync(__filename).size})`);
+  console.log(`yt-engine v10 starting (server.js bytes=${fs.statSync(__filename).size})`);
 } catch (_) {
-  console.log('yt-engine v9 starting');
+  console.log('yt-engine v10 starting');
 }
 process.on('uncaughtException', (e) => console.error('UNCAUGHT', e && e.stack || e));
 process.on('unhandledRejection', (e) => console.error('UNHANDLED', e && e.stack || e));
@@ -233,7 +233,7 @@ const server = http.createServer(async (req, res) => {
     cors(res, 200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({
       ok: true,
-      version: 9,
+      version: 10,
       uptime: process.uptime(),
       secret: !!SECRET,
       cookie: fs.existsSync(COOKIE_FILE),
@@ -297,17 +297,36 @@ const server = http.createServer(async (req, res) => {
       slot = true;
       const { pipeline } = require('stream/promises');
       const { Readable } = require('stream');
-      for (const [remote, file] of [[vu, prefix + '.v.mp4'], [au, prefix + '.a.m4a']]) {
-        const r = await fetch(remote, { headers: { 'User-Agent': 'Mozilla/5.0' } });
-        if (!r.ok || !r.body) throw httpError(502, 'Medya alınamadı.');
-        await pipeline(Readable.fromWeb(r.body), fs.createWriteStream(file));
+      const cacheFile = path.join(TMP, `compatcache_${id}_${itag}.mp4`);
+      const cacheFresh = (() => {
+        try {
+          return fs.existsSync(cacheFile) && (Date.now() - fs.statSync(cacheFile).mtimeMs) < 6 * 60 * 60 * 1000;
+        } catch (_) {
+          return false;
+        }
+      })();
+      if (!cacheFresh) {
+        const pairs = [[vu, prefix + '.v.mp4'], [au, prefix + '.a.m4a']];
+        await Promise.all(pairs.map(async ([remote, file]) => {
+          let r = await fetch(remote, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+          if (!r.ok || !r.body) {
+            // Render IP'si YouTube CDN tarafından engellenebiliyor: Cloudflare
+            // Worker medya proxy'si üzerinden dene.
+            const workerUrl = 'https://yt-media-proxy.sms-onay.workers.dev/streamurl?url=' + encodeURIComponent(remote);
+            r = await fetch(workerUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+          }
+          if (!r.ok || !r.body) throw httpError(502, 'Medya alınamadı.');
+          await pipeline(Readable.fromWeb(r.body), fs.createWriteStream(file));
+        }));
       }
-      const outFile = prefix + '.compat.mp4';
-      await new Promise((resolve, reject) => {
+      const outFile = cacheFresh ? cacheFile : prefix + '.compat.mp4';
+      if (!cacheFresh) {
+        await new Promise((resolve, reject) => {
         const p = spawn('ffmpeg', [
           '-y', '-i', prefix + '.v.mp4', '-i', prefix + '.a.m4a',
           '-map', '0:v:0', '-map', '1:a:0',
-          '-c:v', 'libx264', '-preset', 'ultrafast', '-profile:v', 'baseline', '-level', '3.1',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '0', '-crf', '26',
+          '-profile:v', 'baseline', '-level', '3.1',
           '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k',
           '-movflags', '+faststart', '-shortest', outFile,
         ]);
@@ -323,14 +342,20 @@ const server = http.createServer(async (req, res) => {
           if (code === 0) return resolve();
           reject(httpError(502, 'Donusturme basarisiz: ' + err.slice(-300)));
         });
-      });
-      const size = fs.statSync(outFile).size;
+        });
+        // Sonraki indirmeler için önbelleğe al (6 saat).
+        try {
+          if (!fs.existsSync(cacheFile)) fs.renameSync(outFile, cacheFile);
+        } catch (_) {}
+      }
+      const servedFile = fs.existsSync(cacheFile) ? cacheFile : outFile;
+      const size = fs.statSync(servedFile).size;
       cors(res, 200, {
         'Content-Type': 'video/mp4',
         'Content-Length': size,
         'Content-Disposition': `attachment; filename="${title}.mp4"; filename*=UTF-8''${encodeURIComponent(title)}.mp4`,
       });
-      const stream = fs.createReadStream(outFile);
+      const stream = fs.createReadStream(servedFile);
       stream.pipe(res);
       res.on('close', () => { try { stream.destroy(); } catch (_) {} cleanup(prefix); });
     } catch (e) {
@@ -492,4 +517,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log('download engine v9 ready on ' + PORT));
+server.listen(PORT, '0.0.0.0', () => console.log('download engine v10 ready on ' + PORT));
