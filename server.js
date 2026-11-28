@@ -19,9 +19,9 @@ const crypto = require('crypto');
 
 // Hangi surumun calistigini logdan tek bakista anlamak icin.
 try {
-  console.log(`yt-engine v6 starting (server.js bytes=${fs.statSync(__filename).size})`);
+  console.log(`yt-engine v7 starting (server.js bytes=${fs.statSync(__filename).size})`);
 } catch (_) {
-  console.log('yt-engine v6 starting');
+  console.log('yt-engine v7 starting');
 }
 process.on('uncaughtException', (e) => console.error('UNCAUGHT', e && e.stack || e));
 process.on('unhandledRejection', (e) => console.error('UNHANDLED', e && e.stack || e));
@@ -203,7 +203,7 @@ function friendlyYtDlpError(raw) {
 function cors(res, status = 200, headers = {}) {
   res.writeHead(status, {
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length',
+    'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length, X-Engine-Method',
     'Cache-Control': 'no-store',
     ...headers,
   });
@@ -233,7 +233,7 @@ const server = http.createServer(async (req, res) => {
     cors(res, 200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({
       ok: true,
-      version: 6,
+      version: 7,
       uptime: process.uptime(),
       secret: !!SECRET,
       cookie: fs.existsSync(COOKIE_FILE),
@@ -332,6 +332,7 @@ const server = http.createServer(async (req, res) => {
     const started = Date.now();
     let lastErr = null;
     let bestErr = null;
+    let successMethod = '';
     for (const a of attempts) {
       if (Date.now() - started > 8 * 60 * 1000) break;
       const args = [...COMMON];
@@ -342,6 +343,8 @@ const server = http.createServer(async (req, res) => {
       args.push(...formatArgs, ...out);
       try {
         await runYtDlp(args);
+        // Hangi yontemin calistigini gorunur kilmaz; sadece yanit basligina yazar.
+        successMethod = `pot=${a.pot ? 1 : 0};cookie=${a.cookies ? 1 : 0};client=${a.client || 'default'}`;
         lastErr = null;
         break;
       } catch (e) {
@@ -372,6 +375,7 @@ const server = http.createServer(async (req, res) => {
     cors(res, 200, {
       'Content-Type': contentType,
       'Content-Length': size,
+      'X-Engine-Method': successMethod || 'unknown',
       'Content-Disposition': `attachment; filename="${asciiName}.${ext}"; filename*=UTF-8''${utfName}.${ext}`,
     });
 
@@ -397,4 +401,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log('download engine v6 ready on ' + PORT));
+server.listen(PORT, '0.0.0.0', () => console.log('download engine v7 ready on ' + PORT));
