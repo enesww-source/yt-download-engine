@@ -19,9 +19,9 @@ const crypto = require('crypto');
 
 // Hangi surumun calistigini logdan tek bakista anlamak icin.
 try {
-  console.log(`yt-engine v11 starting (server.js bytes=${fs.statSync(__filename).size})`);
+  console.log(`yt-engine v12 starting (server.js bytes=${fs.statSync(__filename).size})`);
 } catch (_) {
-  console.log('yt-engine v11 starting');
+  console.log('yt-engine v12 starting');
 }
 process.on('uncaughtException', (e) => console.error('UNCAUGHT', e && e.stack || e));
 process.on('unhandledRejection', (e) => console.error('UNHANDLED', e && e.stack || e));
@@ -233,7 +233,7 @@ const server = http.createServer(async (req, res) => {
     cors(res, 200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({
       ok: true,
-      version: 11,
+      version: 12,
       uptime: process.uptime(),
       secret: !!SECRET,
       cookie: fs.existsSync(COOKIE_FILE),
@@ -307,16 +307,25 @@ const server = http.createServer(async (req, res) => {
         }
       })();
       if (!cacheFresh) {
-        const pairs = [[vu, prefix + '.v.mp4'], [au, prefix + '.a.m4a']];
-        await Promise.all(pairs.map(async ([remote, file]) => {
-          let r = await fetch(remote, { headers: { 'User-Agent': 'Mozilla/5.0' } });
-          if (!r.ok || !r.body) {
-            // Render IP'si YouTube CDN tarafından engellenebiliyor: Cloudflare
-            // Worker medya proxy'si üzerinden dene.
-            const workerUrl = 'https://yt-media-proxy.sms-onay.workers.dev/streamurl?url=' + encodeURIComponent(remote);
-            r = await fetch(workerUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+        const pairs = [[vu, prefix + '.v.mp4', itag], [au, prefix + '.a.m4a', 140]];
+        await Promise.all(pairs.map(async ([remote, file, fileItag]) => {
+          const candidates = [
+            remote,
+            'https://yt-media-proxy.sms-onay.workers.dev/streamurl?url=' + encodeURIComponent(remote),
+            `https://yt.chocolatemoo53.com/latest_version?id=${encodeURIComponent(id)}&itag=${Number(fileItag)}`,
+          ];
+          let r = null;
+          const codes = [];
+          for (const target of candidates) {
+            try {
+              const candidate = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0', Range: 'bytes=0-' } });
+              codes.push(String(candidate.status));
+              if (candidate.ok && candidate.body) { r = candidate; break; }
+            } catch (e) {
+              codes.push('ERR');
+            }
           }
-          if (!r.ok || !r.body) throw httpError(502, 'Medya alınamadı.');
+          if (!r || !r.body) throw httpError(502, 'Medya alınamadı (' + codes.join('/') + ').');
           await pipeline(Readable.fromWeb(r.body), fs.createWriteStream(file));
         }));
       }
@@ -518,4 +527,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log('download engine v11 ready on ' + PORT));
+server.listen(PORT, '0.0.0.0', () => console.log('download engine v12 ready on ' + PORT));
