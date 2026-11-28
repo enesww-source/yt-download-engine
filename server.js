@@ -19,9 +19,9 @@ const crypto = require('crypto');
 
 // Hangi surumun calistigini logdan tek bakista anlamak icin.
 try {
-  console.log(`yt-engine v5 starting (server.js bytes=${fs.statSync(__filename).size})`);
+  console.log(`yt-engine v6 starting (server.js bytes=${fs.statSync(__filename).size})`);
 } catch (_) {
-  console.log('yt-engine v5 starting');
+  console.log('yt-engine v6 starting');
 }
 process.on('uncaughtException', (e) => console.error('UNCAUGHT', e && e.stack || e));
 process.on('unhandledRejection', (e) => console.error('UNHANDLED', e && e.stack || e));
@@ -180,7 +180,7 @@ function friendlyYtDlpError(raw) {
   if (/Requested format is not available|No video formats found|no suitable format/i.test(s)) {
     return 'Bu kalite bu video icin mevcut degil. Baska bir kalite sec.';
   }
-  if (/Sign in to confirm|confirm you.{0,3}re not a bot/i.test(s)) {
+  if (/Sign in to confirm|not a bot|LOGIN_REQUIRED|dogrulayamad/i.test(s)) {
     return 'YouTube bu istegi dogrulayamadi. Birkac dakika sonra tekrar dene.';
   }
   if (/Private video|Video unavailable|not available in your country|has been removed/i.test(s)) {
@@ -233,7 +233,7 @@ const server = http.createServer(async (req, res) => {
     cors(res, 200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({
       ok: true,
-      version: 5,
+      version: 6,
       uptime: process.uptime(),
       secret: !!SECRET,
       cookie: fs.existsSync(COOKIE_FILE),
@@ -302,8 +302,9 @@ const server = http.createServer(async (req, res) => {
 
     // YouTube cerezleri zaman zaman dondurur (rotasyon) ve tek basina yetmez.
     // Bu yuzden sirasiyla farkli kimlik dogrulama yollari denenir:
-    //   cerez + PO token -> sadece cerez -> sadece PO token -> kimliksiz
-    // Ilk basarili denemede durulur; hepsi basarisizsa en anlamli hata doner.
+    // Render/AWS gibi veri merkezi IP'lerde oturum cerezi bot kontrolune takilabilir.
+    // Bu yuzden once cerezsiz PO token (daha once calistigi bilinen yol), sonra cerez
+    // kombinasyonlari denenir. Ilk basarili denemede durulur.
     const COMMON = [
       '--no-playlist', '--no-color', '--socket-timeout', '20', '--retries', '3',
       '--no-check-certificates', '--remote-components', 'ejs:github',
@@ -311,10 +312,11 @@ const server = http.createServer(async (req, res) => {
     const POT_ARGS = ['--extractor-args', `youtubepot-bgutilhttp:base_url=${process.env.POT_URL || 'http://127.0.0.1:4416'}`];
     const hasCookie = fs.existsSync(COOKIE_FILE);
 
-    const authModes = [];
-    if (hasCookie) authModes.push({ cookies: true, pot: true }, { cookies: true, pot: false });
-    authModes.push({ cookies: false, pot: true });
-    if (hasCookie) authModes.push({ cookies: false, pot: false });
+    const authModes = [{ cookies: false, pot: true }];
+    if (hasCookie) {
+      authModes.push({ cookies: true, pot: true }, { cookies: true, pot: false });
+      authModes.push({ cookies: false, pot: false });
+    }
 
     // Ses format listesi istemciye gore degisebiliyor; video icin de istemci yedekleri var.
     const clientModes = ['', 'android,web', 'web,mweb'];
@@ -395,4 +397,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log('download engine v5 ready on ' + PORT));
+server.listen(PORT, '0.0.0.0', () => console.log('download engine v6 ready on ' + PORT));
