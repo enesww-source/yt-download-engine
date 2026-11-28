@@ -19,9 +19,9 @@ const crypto = require('crypto');
 
 // Hangi surumun calistigini logdan tek bakista anlamak icin.
 try {
-  console.log(`yt-engine v7 starting (server.js bytes=${fs.statSync(__filename).size})`);
+  console.log(`yt-engine v8 starting (server.js bytes=${fs.statSync(__filename).size})`);
 } catch (_) {
-  console.log('yt-engine v7 starting');
+  console.log('yt-engine v8 starting');
 }
 process.on('uncaughtException', (e) => console.error('UNCAUGHT', e && e.stack || e));
 process.on('unhandledRejection', (e) => console.error('UNHANDLED', e && e.stack || e));
@@ -233,7 +233,7 @@ const server = http.createServer(async (req, res) => {
     cors(res, 200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({
       ok: true,
-      version: 7,
+      version: 8,
       uptime: process.uptime(),
       secret: !!SECRET,
       cookie: fs.existsSync(COOKIE_FILE),
@@ -306,7 +306,7 @@ const server = http.createServer(async (req, res) => {
     // Bu yuzden once cerezsiz PO token (daha once calistigi bilinen yol), sonra cerez
     // kombinasyonlari denenir. Ilk basarili denemede durulur.
     const COMMON = [
-      '--no-playlist', '--no-color', '--socket-timeout', '20', '--retries', '3',
+      '--no-playlist', '--no-color', '--socket-timeout', '15', '--retries', '1',
       '--no-check-certificates', '--remote-components', 'ejs:github',
     ];
     const POT_ARGS = ['--extractor-args', `youtubepot-bgutilhttp:base_url=${process.env.POT_URL || 'http://127.0.0.1:4416'}`];
@@ -334,7 +334,7 @@ const server = http.createServer(async (req, res) => {
     let bestErr = null;
     let successMethod = '';
     for (const a of attempts) {
-      if (Date.now() - started > 8 * 60 * 1000) break;
+      if (Date.now() - started > 2 * 60 * 1000) break;
       const args = [...COMMON];
       if (a.pot) args.push(...POT_ARGS);
       if (a.client) args.push('--extractor-args', `youtube:player_client=${a.client}`);
@@ -349,6 +349,12 @@ const server = http.createServer(async (req, res) => {
         break;
       } catch (e) {
         lastErr = e;
+        // YouTube 429 / bot / kalici hata verirse diger denemeler sadece
+        // beklemeyi uzatir; hemen net mesajla don.
+        if (/dogrulayamadi|not a bot|hiz siniri|Video ozel|mevcut degil/i.test(String(e.message))) {
+          bestErr = e;
+          break;
+        }
         // 429 / video yok gibi kalici hatalarda diger denemelerin anlami yok.
         if (e.status === 429 || /Video ozel, kaldirilmis/.test(String(e.message))) break;
         if (mode === 'video' && /mevcut degil/.test(String(e.message))) break;
@@ -401,4 +407,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log('download engine v7 ready on ' + PORT));
+server.listen(PORT, '0.0.0.0', () => console.log('download engine v8 ready on ' + PORT));
