@@ -19,9 +19,9 @@ const crypto = require('crypto');
 
 // Hangi surumun calistigini logdan tek bakista anlamak icin.
 try {
-  console.log(`yt-engine v8 starting (server.js bytes=${fs.statSync(__filename).size})`);
+  console.log(`yt-engine v9 starting (server.js bytes=${fs.statSync(__filename).size})`);
 } catch (_) {
-  console.log('yt-engine v8 starting');
+  console.log('yt-engine v9 starting');
 }
 process.on('uncaughtException', (e) => console.error('UNCAUGHT', e && e.stack || e));
 process.on('unhandledRejection', (e) => console.error('UNHANDLED', e && e.stack || e));
@@ -233,7 +233,7 @@ const server = http.createServer(async (req, res) => {
     cors(res, 200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({
       ok: true,
-      version: 8,
+      version: 9,
       uptime: process.uptime(),
       secret: !!SECRET,
       cookie: fs.existsSync(COOKIE_FILE),
@@ -260,6 +260,91 @@ const server = http.createServer(async (req, res) => {
       active,
       queued: queue.length,
     }));
+  }
+
+  // Windows Media Player / Explorer için uyumlu MP4: Baseline H.264 + AAC + faststart.
+  // Varsayılan /download akışını etkilemez; sadece bu uç ffmpeg kullanır.
+  if (u.pathname === '/compat') {
+    const ip = clientIp(req);
+    try {
+      rateLimit(ip);
+    } catch (e) {
+      cors(res, e.status || 429, { 'Content-Type': 'application/json', 'Retry-After': String(e.retryAfter || 30) });
+      return res.end(JSON.stringify({ error: e.message }));
+    }
+    const id = (u.searchParams.get('id') || '').trim();
+    const itag = Number(u.searchParams.get('itag') || 0);
+    const token = u.searchParams.get('token') || '';
+    const vu = u.searchParams.get('vu') || '';
+    const au = u.searchParams.get('au') || '';
+    const title = safeName(u.searchParams.get('title') || 'video');
+    const mediaUrlOk = (s) => {
+      try {
+        const x = new URL(s);
+        return x.protocol === 'https:' && x.hostname.endsWith('.googlevideo.com');
+      } catch (_) {
+        return false;
+      }
+    };
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id) || !itag || !validToken(id, itag, token) || !mediaUrlOk(vu) || !mediaUrlOk(au)) {
+      cors(res, 400, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'Gecersiz istek.' }));
+    }
+    const prefix = path.join(TMP, `cmp_${id}_${itag}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`);
+    let slot = false;
+    try {
+      await acquire();
+      slot = true;
+      const { pipeline } = require('stream/promises');
+      const { Readable } = require('stream');
+      for (const [remote, file] of [[vu, prefix + '.v.mp4'], [au, prefix + '.a.m4a']]) {
+        const r = await fetch(remote, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+        if (!r.ok || !r.body) throw httpError(502, 'Medya alınamadı.');
+        await pipeline(Readable.fromWeb(r.body), fs.createWriteStream(file));
+      }
+      const outFile = prefix + '.compat.mp4';
+      await new Promise((resolve, reject) => {
+        const p = spawn('ffmpeg', [
+          '-y', '-i', prefix + '.v.mp4', '-i', prefix + '.a.m4a',
+          '-map', '0:v:0', '-map', '1:a:0',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-profile:v', 'baseline', '-level', '3.1',
+          '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k',
+          '-movflags', '+faststart', '-shortest', outFile,
+        ]);
+        let err = '';
+        p.stderr.on('data', (d) => { if (err.length < 8000) err += d.toString(); });
+        const timer = setTimeout(() => {
+          try { p.kill('SIGKILL'); } catch (_) {}
+          reject(httpError(504, 'Donusturme cok uzun surdu.'));
+        }, JOB_TIMEOUT);
+        p.on('error', (e) => { clearTimeout(timer); reject(e); });
+        p.on('close', (code) => {
+          clearTimeout(timer);
+          if (code === 0) return resolve();
+          reject(httpError(502, 'Donusturme basarisiz: ' + err.slice(-300)));
+        });
+      });
+      const size = fs.statSync(outFile).size;
+      cors(res, 200, {
+        'Content-Type': 'video/mp4',
+        'Content-Length': size,
+        'Content-Disposition': `attachment; filename="${title}.mp4"; filename*=UTF-8''${encodeURIComponent(title)}.mp4`,
+      });
+      const stream = fs.createReadStream(outFile);
+      stream.pipe(res);
+      res.on('close', () => { try { stream.destroy(); } catch (_) {} cleanup(prefix); });
+    } catch (e) {
+      if (res.headersSent) {
+        try { res.destroy(); } catch (_) {}
+      } else {
+        cors(res, e.status || 502, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: String(e.message || e).slice(0, 300) }));
+      }
+      cleanup(prefix);
+    } finally {
+      if (slot) release();
+    }
+    return;
   }
 
   if (u.pathname !== '/download') {
@@ -407,4 +492,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log('download engine v8 ready on ' + PORT));
+server.listen(PORT, '0.0.0.0', () => console.log('download engine v9 ready on ' + PORT));
