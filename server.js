@@ -19,9 +19,9 @@ const crypto = require('crypto');
 
 // Hangi surumun calistigini logdan tek bakista anlamak icin.
 try {
-  console.log(`yt-engine v10 starting (server.js bytes=${fs.statSync(__filename).size})`);
+  console.log(`yt-engine v11 starting (server.js bytes=${fs.statSync(__filename).size})`);
 } catch (_) {
-  console.log('yt-engine v10 starting');
+  console.log('yt-engine v11 starting');
 }
 process.on('uncaughtException', (e) => console.error('UNCAUGHT', e && e.stack || e));
 process.on('unhandledRejection', (e) => console.error('UNHANDLED', e && e.stack || e));
@@ -233,7 +233,7 @@ const server = http.createServer(async (req, res) => {
     cors(res, 200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({
       ok: true,
-      version: 10,
+      version: 11,
       uptime: process.uptime(),
       secret: !!SECRET,
       cookie: fs.existsSync(COOKIE_FILE),
@@ -281,7 +281,8 @@ const server = http.createServer(async (req, res) => {
     const mediaUrlOk = (s) => {
       try {
         const x = new URL(s);
-        return x.protocol === 'https:' && x.hostname.endsWith('.googlevideo.com');
+        return x.protocol === 'https:' &&
+          (x.hostname.endsWith('.googlevideo.com') || x.hostname === 'yt.chocolatemoo53.com');
       } catch (_) {
         return false;
       }
@@ -517,4 +518,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log('download engine v10 ready on ' + PORT));
+server.listen(PORT, '0.0.0.0', () => console.log('download engine v11 ready on ' + PORT));
