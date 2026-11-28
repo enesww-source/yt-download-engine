@@ -19,9 +19,9 @@ const crypto = require('crypto');
 
 // Hangi surumun calistigini logdan tek bakista anlamak icin.
 try {
-  console.log(`yt-engine v3 starting (server.js bytes=${fs.statSync(__filename).size})`);
+  console.log(`yt-engine v4 starting (server.js bytes=${fs.statSync(__filename).size})`);
 } catch (_) {
-  console.log('yt-engine v3 starting');
+  console.log('yt-engine v4 starting');
 }
 process.on('uncaughtException', (e) => console.error('UNCAUGHT', e && e.stack || e));
 process.on('unhandledRejection', (e) => console.error('UNHANDLED', e && e.stack || e));
@@ -98,3 +98,301 @@ function rateLimit(ip) {
   let v = hits.get(ip);
   if (!v || v.reset < now) {
     v = { n: 0, reset: now + RATE_WINDOW };
+    hits.set(ip, v);
+  }
+  v.n++;
+  if (v.n > RATE_MAX) {
+    throw httpError(429, 'Cok fazla istek. Biraz sonra tekrar dene.', Math.ceil((v.reset - now) / 1000));
+  }
+}
+
+/* --------------------------- eszamanli is kuyrugu ------------------------- */
+
+let active = 0;
+const queue = [];
+
+function acquire() {
+  return new Promise((resolve, reject) => {
+    if (active < MAX_CONCURRENT) {
+      active++;
+      return resolve();
+    }
+    if (queue.length >= QUEUE_LIMIT) {
+      return reject(httpError(429, 'Sunucu su an dolu. Birkac saniye sonra tekrar dene.', 15));
+    }
+    const entry = { resolve, reject, timer: null };
+    entry.timer = setTimeout(() => {
+      const i = queue.indexOf(entry);
+      if (i >= 0) queue.splice(i, 1);
+      reject(httpError(503, 'Sira zaman asimina ugradi. Tekrar dene.', 10));
+    }, QUEUE_TIMEOUT);
+    queue.push(entry);
+  });
+}
+
+function release() {
+  active = Math.max(0, active - 1);
+  const next = queue.shift();
+  if (next) {
+    clearTimeout(next.timer);
+    next.resolve();
+  }
+}
+
+/* --------------------------------- yt-dlp -------------------------------- */
+
+function runYtDlp(args) {
+  return new Promise((resolve, reject) => {
+    const p = spawn('yt-dlp', args, { env: { ...process.env } });
+    let err = '';
+    let done = false;
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      try { p.kill('SIGKILL'); } catch (_) {}
+      reject(httpError(504, 'Islem cok uzun surdu ve durduruldu. Daha kisa bir video veya daha dusuk kalite dene.'));
+    }, JOB_TIMEOUT);
+
+    p.stderr.on('data', (d) => { if (err.length < 20000) err += d.toString(); });
+    p.stdout.on('data', () => {});
+    p.on('error', (e) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      reject(httpError(500, 'yt-dlp baslatilamadi: ' + e.message));
+    });
+    p.on('close', (code) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (code === 0) return resolve();
+      console.error('yt-dlp exit', code, err.slice(-2000));
+      const e = httpError(502, friendlyYtDlpError(err) || `yt-dlp ${code}`);
+      e.raw = err.slice(-6000);
+      reject(e);
+    });
+  });
+}
+
+function friendlyYtDlpError(raw) {
+  const s = String(raw || '');
+  // En spesifik hatalar once; "cookies" uyarisi tek basina bot hatasi degildir.
+  if (/Requested format is not available|No video formats found|no suitable format/i.test(s)) {
+    return 'Bu kalite bu video icin mevcut degil. Baska bir kalite sec.';
+  }
+  if (/Private video|Video unavailable|not available in your country|has been removed/i.test(s)) {
+    return 'Video ozel, kaldirilmis veya bu ulkede kullanilamiyor.';
+  }
+  if (/HTTP Error 429|Too Many Requests/i.test(s)) {
+    return 'YouTube hiz siniri uyguladi. Birkac dakika sonra tekrar dene.';
+  }
+  if (/ffmpeg|Postprocessing|audio conversion/i.test(s)) {
+    return 'Ses donusturme basarisiz oldu. Video olarak indirmeyi dene.';
+  }
+  if (/Sign in to confirm|confirm you.{0,3}re not a bot/i.test(s)) {
+    return 'YouTube bu istegi dogrulayamadi. Birkac dakika sonra tekrar dene.';
+  }
+  if (/Unable to download|HTTP Error 403|fragment/i.test(s)) {
+    return 'YouTube akisi reddetti. Birkac dakika sonra tekrar dene.';
+  }
+  return '';
+}
+
+/* --------------------------------- sunucu -------------------------------- */
+
+function cors(res, status = 200, headers = {}) {
+  res.writeHead(status, {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length',
+    'Cache-Control': 'no-store',
+    ...headers,
+  });
+}
+
+function cleanup(prefix) {
+  try {
+    const base = path.basename(prefix);
+    fs.readdirSync(TMP)
+      .filter((f) => f.startsWith(base))
+      .forEach((f) => { try { fs.unlinkSync(path.join(TMP, f)); } catch (_) {} });
+  } catch (_) {}
+}
+
+const server = http.createServer(async (req, res) => {
+  const u = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+
+  if (req.method === 'OPTIONS') {
+    cors(res, 204, {
+      'Access-Control-Allow-Methods': 'GET, OPTIONS',
+      'Access-Control-Allow-Headers': 'Range',
+    });
+    return res.end();
+  }
+
+  if (u.pathname === '/ping') {
+    cors(res, 200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({
+      ok: true,
+      version: 4,
+      uptime: process.uptime(),
+      secret: !!SECRET,
+      cookie: fs.existsSync(COOKIE_FILE),
+      active,
+      queued: queue.length,
+    }));
+  }
+
+  // Tani ucu: sadece SECRET ile acilir, aksi halde 404 (varligini sizdirmayiz).
+  if (u.pathname === '/envcheck') {
+    if (!SECRET || u.searchParams.get('key') !== SECRET) {
+      cors(res, 404, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'Not found' }));
+    }
+    let lines = 0;
+    try { lines = fs.readFileSync(COOKIE_FILE, 'utf8').split('\n').filter(Boolean).length; } catch (_) {}
+    cors(res, 200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({
+      ok: true,
+      envSet: !!process.env.YT_COOKIES,
+      envLen: (process.env.YT_COOKIES || '').length,
+      cookieFile: fs.existsSync(COOKIE_FILE),
+      cookieLines: lines,
+      active,
+      queued: queue.length,
+    }));
+  }
+
+  if (u.pathname !== '/download') {
+    cors(res, 404, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ error: 'Not found' }));
+  }
+
+  const ip = clientIp(req);
+  try {
+    rateLimit(ip);
+  } catch (e) {
+    cors(res, e.status || 429, { 'Content-Type': 'application/json', 'Retry-After': String(e.retryAfter || 30) });
+    return res.end(JSON.stringify({ error: e.message }));
+  }
+
+  const id = (u.searchParams.get('id') || '').trim();
+  const mode = u.searchParams.get('mode') === 'audio' ? 'audio' : 'video';
+  const itagRaw = Number(u.searchParams.get('itag') || 0);
+  const itag = mode === 'audio' ? -1 : itagRaw;
+  const title = safeName(u.searchParams.get('title') || (mode === 'audio' ? 'ses' : 'video'));
+  const debug = u.searchParams.get('debug') === '1' && !!SECRET && u.searchParams.get('debugkey') === SECRET;
+
+  if (!/^[A-Za-z0-9_-]{11}$/.test(id) || (mode === 'video' && !itagRaw)) {
+    cors(res, 400, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ error: 'Gecersiz istek.' }));
+  }
+  if (!SECRET) {
+    cors(res, 500, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ error: 'Sunucu yapilandirmasi eksik.' }));
+  }
+  if (!validToken(id, itag, u.searchParams.get('token'))) {
+    cors(res, 403, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ error: 'Indirme izni gecersiz veya suresi dolmus.' }));
+  }
+  const prefix = path.join(TMP, `ytv_${id}_${itag}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`);
+  let slot = false;
+  try {
+    await acquire();
+    slot = true;
+
+    // YouTube cerezleri zaman zaman dondurur (rotasyon) ve tek basina yetmez.
+    // Bu yuzden sirasiyla farkli kimlik dogrulama yollari denenir:
+    //   cerez + PO token -> sadece cerez -> sadece PO token -> kimliksiz
+    // Ilk basarili denemede durulur; hepsi basarisizsa en anlamli hata doner.
+    const COMMON = [
+      '--no-playlist', '--no-color', '--socket-timeout', '20', '--retries', '3',
+      '--no-check-certificates', '--remote-components', 'ejs:github',
+    ];
+    const POT_ARGS = ['--extractor-args', `youtubepot-bgutilhttp:base_url=${process.env.POT_URL || 'http://127.0.0.1:4416'}`];
+    const hasCookie = fs.existsSync(COOKIE_FILE);
+
+    const authModes = [];
+    if (hasCookie) authModes.push({ cookies: true, pot: true }, { cookies: true, pot: false });
+    authModes.push({ cookies: false, pot: true });
+    if (hasCookie) authModes.push({ cookies: false, pot: false });
+
+    // Ses format listesi istemciye gore degisebiliyor; video icin tek istemci yeter.
+    const clientModes = mode === 'audio' ? ['', 'android,web', 'web,mweb'] : [''];
+
+    const attempts = [];
+    for (const a of authModes) for (const client of clientModes) attempts.push({ ...a, client });
+
+    const out = ['-o', `${prefix}.%(ext)s`, `https://www.youtube.com/watch?v=${id}`];
+    const formatArgs = mode === 'audio'
+      ? ['-f', 'bestaudio/best', '--extract-audio', '--audio-format', 'mp3', '--audio-quality', '0']
+      : ['-f', String(itag), '--concurrent-fragments', '4'];
+
+    const started = Date.now();
+    let lastErr = null;
+    let bestErr = null;
+    for (const a of attempts) {
+      if (Date.now() - started > 8 * 60 * 1000) break;
+      const args = [...COMMON];
+      if (a.pot) args.push(...POT_ARGS);
+      if (a.client) args.push('--extractor-args', `youtube:player_client=${a.client}`);
+      if (a.cookies) args.push('--cookies', COOKIE_FILE);
+      if (debug) args.push('--verbose');
+      args.push(...formatArgs, ...out);
+      try {
+        await runYtDlp(args);
+        lastErr = null;
+        break;
+      } catch (e) {
+        lastErr = e;
+        // 429 / video yok gibi kalici hatalarda diger denemelerin anlami yok.
+        if (e.status === 429 || /Video ozel, kaldirilmis/.test(String(e.message))) break;
+        if (mode === 'video' && /mevcut degil/.test(String(e.message))) break;
+        if (!bestErr || (e.status && e.status !== 502)) bestErr = e;
+        cleanup(prefix);
+      }
+    }
+    if (lastErr) throw bestErr || lastErr;
+
+    const files = fs.readdirSync(TMP).filter((f) => f.startsWith(path.basename(prefix) + '.'));
+    if (!files.length) throw httpError(502, 'Dosya olusturulamadi.');
+    const file = path.join(TMP, files
+      .sort((a, b) => fs.statSync(path.join(TMP, b)).size - fs.statSync(path.join(TMP, a)).size)[0]);
+    const ext = (path.extname(file).slice(1) || (mode === 'audio' ? 'mp3' : 'mp4')).toLowerCase();
+    const size = fs.statSync(file).size;
+    if (!size) throw httpError(502, 'Dosya bos olustu.');
+
+    const asciiName = title.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '') || 'video';
+    const utfName = encodeURIComponent(title).replace(/['()]/g, escape);
+    const contentType = mode === 'audio'
+      ? 'audio/mpeg'
+      : (ext === 'm4a' ? 'audio/mp4' : ext === 'webm' ? 'video/webm' : 'video/mp4');
+
+    cors(res, 200, {
+      'Content-Type': contentType,
+      'Content-Length': size,
+      'Content-Disposition': `attachment; filename="${asciiName}.${ext}"; filename*=UTF-8''${utfName}.${ext}`,
+    });
+
+    const stream = fs.createReadStream(file);
+    stream.on('error', () => { try { res.destroy(); } catch (_) {} });
+    stream.pipe(res);
+    res.on('close', () => {
+      try { stream.destroy(); } catch (_) {}
+      cleanup(prefix);
+    });
+  } catch (e) {
+    if (res.headersSent) {
+      try { res.destroy(); } catch (_) {}
+    } else {
+      const body = { error: String(e.message || e).slice(0, debug ? 8000 : 300) };
+      if (debug && e.raw) body.raw = String(e.raw).slice(0, 6000);
+      cors(res, e.status || 502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(body));
+    }
+    cleanup(prefix);
+  } finally {
+    if (slot) release();
+  }
+});
+
+server.listen(PORT, '0.0.0.0', () => console.log('download engine v4 ready on ' + PORT));
