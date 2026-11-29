@@ -19,9 +19,9 @@ const crypto = require('crypto');
 
 // Hangi surumun calistigini logdan tek bakista anlamak icin.
 try {
-  console.log(`yt-engine v15 starting (server.js bytes=${fs.statSync(__filename).size})`);
+  console.log(`yt-engine v16 starting (server.js bytes=${fs.statSync(__filename).size})`);
 } catch (_) {
-  console.log('yt-engine v15 starting');
+  console.log('yt-engine v16 starting');
 }
 process.on('uncaughtException', (e) => console.error('UNCAUGHT', e && e.stack || e));
 process.on('unhandledRejection', (e) => console.error('UNHANDLED', e && e.stack || e));
@@ -233,7 +233,7 @@ const server = http.createServer(async (req, res) => {
     cors(res, 200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({
       ok: true,
-      version: 15,
+      version: 16,
       uptime: process.uptime(),
       secret: !!SECRET,
       cookie: fs.existsSync(COOKIE_FILE),
@@ -274,6 +274,7 @@ const server = http.createServer(async (req, res) => {
     const id = (u.searchParams.get('id') || '').trim();
     const itag = Number(u.searchParams.get('itag') || 0);
     const kind = u.searchParams.get('kind') === 'audio' ? 'audio' : 'video';
+    const mp3Mode = u.searchParams.get('mode') === 'mp3';
     const job = (u.searchParams.get('job') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
     const token = u.searchParams.get('token') || '';
     const title = safeName(u.searchParams.get('title') || 'video');
@@ -293,15 +294,18 @@ const server = http.createServer(async (req, res) => {
       }
       await acquire();
       slot = true;
-      const outFile = prefix + '.mp4';
+      const outFile = prefix + (mp3Mode ? '.mp3' : '.mp4');
       await new Promise((resolve, reject) => {
-        const p = spawn('ffmpeg', [
-          '-y', '-f', 'mp4', '-i', prefix + '.video.bin', '-f', 'mp4', '-i', inFile,
-          '-map', '0:v:0', '-map', '1:a:0',
-          '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '0', '-crf', '26',
-          '-profile:v', 'baseline', '-level', '3.1', '-pix_fmt', 'yuv420p',
-          '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-shortest', outFile,
-        ]);
+        const ffmpegArgs = mp3Mode
+          ? ['-y', '-f', 'mp4', '-i', inFile, '-vn', '-c:a', 'libmp3lame', '-q:a', '2', outFile]
+          : [
+              '-y', '-f', 'mp4', '-i', prefix + '.video.bin', '-f', 'mp4', '-i', inFile,
+              '-map', '0:v:0', '-map', '1:a:0',
+              '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '0', '-crf', '26',
+              '-profile:v', 'baseline', '-level', '3.1', '-pix_fmt', 'yuv420p',
+              '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-shortest', outFile,
+            ];
+        const p = spawn('ffmpeg', ffmpegArgs);
         let err = '';
         p.stderr.on('data', (d) => { if (err.length < 8000) err += d.toString(); });
         const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch (_) {} reject(httpError(504, 'Donusturme uzun surdu.')); }, JOB_TIMEOUT);
@@ -314,9 +318,9 @@ const server = http.createServer(async (req, res) => {
       });
       const size = fs.statSync(outFile).size;
       cors(res, 200, {
-        'Content-Type': 'video/mp4',
+        'Content-Type': mp3Mode ? 'audio/mpeg' : 'video/mp4',
         'Content-Length': size,
-        'Content-Disposition': `attachment; filename="${title}.mp4"`,
+        'Content-Disposition': `attachment; filename="${title}.${mp3Mode ? 'mp3' : 'mp4'}"`,
       });
       const stream = fs.createReadStream(outFile);
       stream.pipe(res);
@@ -607,4 +611,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log('download engine v15 ready on ' + PORT));
+server.listen(PORT, '0.0.0.0', () => console.log('download engine v16 ready on ' + PORT));
