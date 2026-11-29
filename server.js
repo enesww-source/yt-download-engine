@@ -19,9 +19,9 @@ const crypto = require('crypto');
 
 // Hangi surumun calistigini logdan tek bakista anlamak icin.
 try {
-  console.log(`yt-engine v12 starting (server.js bytes=${fs.statSync(__filename).size})`);
+  console.log(`yt-engine v14 starting (server.js bytes=${fs.statSync(__filename).size})`);
 } catch (_) {
-  console.log('yt-engine v12 starting');
+  console.log('yt-engine v14 starting');
 }
 process.on('uncaughtException', (e) => console.error('UNCAUGHT', e && e.stack || e));
 process.on('unhandledRejection', (e) => console.error('UNHANDLED', e && e.stack || e));
@@ -233,7 +233,7 @@ const server = http.createServer(async (req, res) => {
     cors(res, 200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({
       ok: true,
-      version: 12,
+      version: 14,
       uptime: process.uptime(),
       secret: !!SECRET,
       cookie: fs.existsSync(COOKIE_FILE),
@@ -260,6 +260,79 @@ const server = http.createServer(async (req, res) => {
       active,
       queued: queue.length,
     }));
+  }
+
+  // Tarayıcı medyayı kendi ağından indirip buraya POST eder; ffmpeg uyumlu MP4 üretir.
+  if (u.pathname === '/compatupload' && req.method === 'POST') {
+    const ip = clientIp(req);
+    try {
+      rateLimit(ip);
+    } catch (e) {
+      cors(res, e.status || 429, { 'Content-Type': 'application/json', 'Retry-After': String(e.retryAfter || 30) });
+      return res.end(JSON.stringify({ error: e.message }));
+    }
+    const id = (u.searchParams.get('id') || '').trim();
+    const itag = Number(u.searchParams.get('itag') || 0);
+    const kind = u.searchParams.get('kind') === 'audio' ? 'audio' : 'video';
+    const job = (u.searchParams.get('job') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+    const token = u.searchParams.get('token') || '';
+    const title = safeName(u.searchParams.get('title') || 'video');
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id) || !itag || !job || !validToken(id, itag, token)) {
+      cors(res, 400, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'Gecersiz istek.' }));
+    }
+    const prefix = path.join(TMP, `upl_${job}_${id}`);
+    const inFile = prefix + '.' + kind + '.bin';
+    let slot = false;
+    try {
+      const { pipeline } = require('stream/promises');
+      await pipeline(req, fs.createWriteStream(inFile));
+      if (kind === 'video') {
+        cors(res, 200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true }));
+      }
+      await acquire();
+      slot = true;
+      const outFile = prefix + '.mp4';
+      await new Promise((resolve, reject) => {
+        const p = spawn('ffmpeg', [
+          '-y', '-f', 'mp4', '-i', prefix + '.video.bin', '-f', 'mp4', '-i', inFile,
+          '-map', '0:v:0', '-map', '1:a:0',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '0', '-crf', '26',
+          '-profile:v', 'baseline', '-level', '3.1', '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-shortest', outFile,
+        ]);
+        let err = '';
+        p.stderr.on('data', (d) => { if (err.length < 8000) err += d.toString(); });
+        const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch (_) {} reject(httpError(504, 'Donusturme uzun surdu.')); }, JOB_TIMEOUT);
+        p.on('error', (e) => { clearTimeout(timer); reject(e); });
+        p.on('close', (code) => {
+          clearTimeout(timer);
+          if (code === 0) return resolve();
+          reject(httpError(502, 'Donusturme basarisiz: ' + err.slice(-300)));
+        });
+      });
+      const size = fs.statSync(outFile).size;
+      cors(res, 200, {
+        'Content-Type': 'video/mp4',
+        'Content-Length': size,
+        'Content-Disposition': `attachment; filename="${title}.mp4"`,
+      });
+      const stream = fs.createReadStream(outFile);
+      stream.pipe(res);
+      res.on('close', () => { try { stream.destroy(); } catch (_) {} cleanup(prefix); });
+    } catch (e) {
+      if (res.headersSent) {
+        try { res.destroy(); } catch (_) {}
+      } else {
+        cors(res, e.status || 502, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: String(e.message || e).slice(0, 300) }));
+      }
+      cleanup(prefix);
+    } finally {
+      if (slot) release();
+    }
+    return;
   }
 
   // Windows Media Player / Explorer için uyumlu MP4: Baseline H.264 + AAC + faststart.
@@ -447,7 +520,14 @@ const server = http.createServer(async (req, res) => {
     const out = ['-o', `${prefix}.%(ext)s`, `https://www.youtube.com/watch?v=${id}`];
     const formatArgs = mode === 'audio'
       ? ['-f', 'bestaudio/best', '--extract-audio', '--audio-format', 'mp3', '--audio-quality', '0']
-      : ['-f', String(itag), '--concurrent-fragments', '4'];
+      : [
+          // Görüntü + sesi tek MP4'te birleştir; oynatıcılar sorunsuz açsın.
+          // -c copy ile yeniden kodlama yok → hızlı.
+          '-f', `${itag}+140`,
+          '--merge-output-format', 'mp4',
+          '--postprocessor-args', 'ffmpeg:-c copy -movflags +faststart',
+          '--concurrent-fragments', '4',
+        ];
 
     const started = Date.now();
     let lastErr = null;
@@ -527,4 +607,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log('download engine v12 ready on ' + PORT));
+server.listen(PORT, '0.0.0.0', () => console.log('download engine v14 ready on ' + PORT));
