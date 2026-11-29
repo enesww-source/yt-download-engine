@@ -19,9 +19,9 @@ const crypto = require('crypto');
 
 // Hangi surumun calistigini logdan tek bakista anlamak icin.
 try {
-  console.log(`yt-engine v14 starting (server.js bytes=${fs.statSync(__filename).size})`);
+  console.log(`yt-engine v15 starting (server.js bytes=${fs.statSync(__filename).size})`);
 } catch (_) {
-  console.log('yt-engine v14 starting');
+  console.log('yt-engine v15 starting');
 }
 process.on('uncaughtException', (e) => console.error('UNCAUGHT', e && e.stack || e));
 process.on('unhandledRejection', (e) => console.error('UNHANDLED', e && e.stack || e));
@@ -233,7 +233,7 @@ const server = http.createServer(async (req, res) => {
     cors(res, 200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({
       ok: true,
-      version: 14,
+      version: 15,
       uptime: process.uptime(),
       secret: !!SECRET,
       cookie: fs.existsSync(COOKIE_FILE),
@@ -526,7 +526,7 @@ const server = http.createServer(async (req, res) => {
           '-f', `${itag}+140`,
           '--merge-output-format', 'mp4',
           '--postprocessor-args', 'ffmpeg:-c copy -movflags +faststart',
-          '--concurrent-fragments', '4',
+          '--concurrent-fragments', '8',
         ];
 
     const started = Date.now();
@@ -607,4 +607,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log('download engine v14 ready on ' + PORT));
+server.listen(PORT, '0.0.0.0', () => console.log('download engine v15 ready on ' + PORT));
