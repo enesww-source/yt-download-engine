@@ -218,6 +218,82 @@ function cleanup(prefix) {
   } catch (_) {}
 }
 
+/**
+ * Medya dosyasını önce Cloudflare üzerinden paralel Range istekleriyle çeker.
+ * İlk 1 baytlık istek gerçek boyutu verir; 4+ MB'lık parçalar aynı anda alınır.
+ * Herhangi bir sorunda tek bağlantılı eski yola (doğrudan/worker/Invidious) düşer.
+ */
+async function fetchMediaFast(remote, file, fileItag, id, workerBase) {
+  if (workerBase) {
+    try {
+      const base = workerBase.replace(/\/+$/, '');
+      const probeUrl = new URL(base + '/streamurl');
+      probeUrl.searchParams.set('url', remote);
+      const probe = await fetch(probeUrl.toString(), {
+        headers: { 'User-Agent': 'Mozilla/5.0', Range: 'bytes=0-0' }
+      });
+      try { if (probe.body) await probe.body.cancel(); } catch (_) {}
+      const cr = probe.headers.get('content-range') || '';
+      const m = /\/(\d+)\s*$/.exec(cr);
+      const total = m ? parseInt(m[1], 10) : 0;
+      if ((probe.ok || probe.status === 206) && total > 1024 * 1024) {
+        // Cloudflare/YouTube 4 MB+ aralıkları 502 ile reddediyor; 2 MB parça
+        // ve en fazla 4 eşzamanlı istek en hızlı güvenli kombinasyon.
+        const span = 2 * 1024 * 1024;
+        const parts = Math.ceil(total / span);
+        const fh = await fs.promises.open(file, 'w');
+        try {
+          let next = 0;
+          await Promise.all(Array.from({ length: Math.min(4, parts) }, async () => {
+            while (true) {
+              const i = next++;
+              if (i >= parts) return;
+              const start = i * span;
+              const end = Math.min(total - 1, start + span - 1);
+              const ru = new URL(base + '/streamurl');
+              ru.searchParams.set('url', remote);
+              const r = await fetch(ru.toString(), {
+                headers: { 'User-Agent': 'Mozilla/5.0', Range: `bytes=${start}-${end}` }
+              });
+              if (r.status !== 206 && r.status !== 200) throw new Error('range ' + r.status);
+              const buf = Buffer.from(await r.arrayBuffer());
+              if (!buf.length) throw new Error('empty range');
+              await fh.write(buf, 0, buf.length, start);
+            }
+          }));
+        } finally {
+          await fh.close();
+        }
+        if (fs.statSync(file).size >= total - 64) return;
+        throw new Error('range size mismatch');
+      }
+    } catch (e) {
+      console.error('parallel range failed:', e.message);
+      try { fs.unlinkSync(file); } catch (_) {}
+    }
+  }
+  const { pipeline } = require('stream/promises');
+  const { Readable } = require('stream');
+  const candidates = [
+    remote,
+    'https://yt-media-proxy.sms-onay.workers.dev/streamurl?url=' + encodeURIComponent(remote),
+    `https://yt.chocolatemoo53.com/latest_version?id=${encodeURIComponent(id)}&itag=${Number(fileItag)}`,
+  ];
+  let r = null;
+  const codes = [];
+  for (const target of candidates) {
+    try {
+      const candidate = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0', Range: 'bytes=0-' } });
+      codes.push(String(candidate.status));
+      if (candidate.ok && candidate.body) { r = candidate; break; }
+    } catch (e) {
+      codes.push('ERR');
+    }
+  }
+  if (!r || !r.body) throw httpError(502, 'Medya alinamadi (' + codes.join('/') + ').');
+  await pipeline(Readable.fromWeb(r.body), fs.createWriteStream(file));
+}
+
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
 
@@ -366,10 +442,22 @@ const server = http.createServer(async (req, res) => {
     }
     const id = (u.searchParams.get('id') || '').trim();
     const itag = Number(u.searchParams.get('itag') || 0);
+    const ai = Number(u.searchParams.get('ai') || 140) || 140;
     const token = u.searchParams.get('token') || '';
     const vu = u.searchParams.get('vu') || '';
     const au = u.searchParams.get('au') || '';
     const title = safeName(u.searchParams.get('title') || 'video');
+    // Paralel Range yolu yalnızca istemci açıkça güvenli bir worker adresi
+    // verdiğinde denenir; varsayılan olarak tek bağlantılı kesin yol kullanılır.
+    const workerBase = (u.searchParams.get('w') || '').replace(/\/+$/, '');
+    let workerOk = !workerBase;
+    if (workerBase) {
+      try {
+        const wu = new URL(workerBase);
+        workerOk = wu.protocol === 'https:' ? wu.hostname.endsWith('.workers.dev')
+          : (wu.hostname === '127.0.0.1' || wu.hostname === 'localhost');
+      } catch (_) {}
+    }
     const mediaUrlOk = (s) => {
       try {
         const x = new URL(s);
@@ -379,9 +467,14 @@ const server = http.createServer(async (req, res) => {
         return false;
       }
     };
-    if (!/^[A-Za-z0-9_-]{11}$/.test(id) || !itag || !validToken(id, itag, token) || !mediaUrlOk(vu) || !mediaUrlOk(au)) {
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id) || !itag || !validToken(id, itag, token) ||
+        !mediaUrlOk(vu) || !mediaUrlOk(au) || !workerOk) {
       cors(res, 400, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ error: 'Gecersiz istek.' }));
+    }
+    if (u.searchParams.get('probe') === '1') {
+      cors(res, 200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true }));
     }
     const prefix = path.join(TMP, `cmp_${id}_${itag}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`);
     let slot = false;
@@ -390,7 +483,7 @@ const server = http.createServer(async (req, res) => {
       slot = true;
       const { pipeline } = require('stream/promises');
       const { Readable } = require('stream');
-      const cacheFile = path.join(TMP, `compatcache_${id}_${itag}.mp4`);
+      const cacheFile = path.join(TMP, `compatcache_${id}_${itag}_${ai}.mp4`);
       const cacheFresh = (() => {
         try {
           return fs.existsSync(cacheFile) && (Date.now() - fs.statSync(cacheFile).mtimeMs) < 6 * 60 * 60 * 1000;
@@ -399,27 +492,9 @@ const server = http.createServer(async (req, res) => {
         }
       })();
       if (!cacheFresh) {
-        const pairs = [[vu, prefix + '.v.mp4', itag], [au, prefix + '.a.m4a', 140]];
-        await Promise.all(pairs.map(async ([remote, file, fileItag]) => {
-          const candidates = [
-            remote,
-            'https://yt-media-proxy.sms-onay.workers.dev/streamurl?url=' + encodeURIComponent(remote),
-            `https://yt.chocolatemoo53.com/latest_version?id=${encodeURIComponent(id)}&itag=${Number(fileItag)}`,
-          ];
-          let r = null;
-          const codes = [];
-          for (const target of candidates) {
-            try {
-              const candidate = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0', Range: 'bytes=0-' } });
-              codes.push(String(candidate.status));
-              if (candidate.ok && candidate.body) { r = candidate; break; }
-            } catch (e) {
-              codes.push('ERR');
-            }
-          }
-          if (!r || !r.body) throw httpError(502, 'Medya alÄ±namadÄ± (' + codes.join('/') + ').');
-          await pipeline(Readable.fromWeb(r.body), fs.createWriteStream(file));
-        }));
+        const pairs = [[vu, prefix + '.v.mp4', itag], [au, prefix + '.a.m4a', ai]];
+        await Promise.all(pairs.map(([remote, file, fileItag]) =>
+          fetchMediaFast(remote, file, fileItag, id, workerBase)));
       }
       const outFile = cacheFresh ? cacheFile : prefix + '.compat.mp4';
       if (!cacheFresh) {
@@ -470,6 +545,106 @@ const server = http.createServer(async (req, res) => {
         'Content-Disposition': `attachment; filename="${title}.mp4"; filename*=UTF-8''${encodeURIComponent(title)}.mp4`,
       });
       const stream = fs.createReadStream(servedFile);
+      stream.pipe(res);
+      res.on('close', () => { try { stream.destroy(); } catch (_) {} cleanup(prefix); });
+    } catch (e) {
+      if (res.headersSent) {
+        try { res.destroy(); } catch (_) {}
+      } else {
+        cors(res, e.status || 502, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: String(e.message || e).slice(0, 300) }));
+      }
+      cleanup(prefix);
+    } finally {
+      if (slot) release();
+    }
+    return;
+  }
+
+  // Tek istekte MP3: imzali ses akisini motor kendi IP'sinden ceker, ffmpeg
+  // ile cevirir ve dogrudan akir. Tarayicinin once blob indirip tekrar POST
+  // etmesi (cift aktarim) ve yt-dlp calistirmasi gerekmez.
+  if (u.pathname === '/tomp3') {
+    const ip = clientIp(req);
+    try {
+      rateLimit(ip);
+    } catch (e) {
+      cors(res, e.status || 429, { 'Content-Type': 'application/json', 'Retry-After': String(e.retryAfter || 30) });
+      return res.end(JSON.stringify({ error: e.message }));
+    }
+    const id = (u.searchParams.get('id') || '').trim();
+    const token = u.searchParams.get('token') || '';
+    const src = u.searchParams.get('u') || '';
+    const title = safeName(u.searchParams.get('title') || 'ses');
+    const mediaUrlOk = (s) => {
+      try {
+        const x = new URL(s);
+        return x.protocol === 'https:' &&
+          (x.hostname.endsWith('.googlevideo.com') || x.hostname === 'yt.chocolatemoo53.com');
+      } catch (_) {
+        return false;
+      }
+    };
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id) || !validToken(id, -1, token) || !mediaUrlOk(src)) {
+      cors(res, 400, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'Gecersiz istek.' }));
+    }
+    // Arayüzün 1 turda doğrulayıp doğrudan indirmeyi başlatması için hızlı kontrol.
+    if (u.searchParams.get('probe') === '1') {
+      cors(res, 200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true }));
+    }
+    const prefix = path.join(TMP, `mp3_${id}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`);
+    let slot = false;
+    try {
+      await acquire();
+      slot = true;
+      const { pipeline } = require('stream/promises');
+      const { Readable } = require('stream');
+      const cacheFile = path.join(TMP, `mp3cache_${id}.mp3`);
+      let fresh = false;
+      try {
+        fresh = fs.existsSync(cacheFile) && (Date.now() - fs.statSync(cacheFile).mtimeMs) < 6 * 60 * 60 * 1000;
+      } catch (_) {}
+      if (!fresh) {
+        const inFile = prefix + '.m4a';
+        const candidates = [
+          src,
+          'https://yt-media-proxy.sms-onay.workers.dev/streamurl?url=' + encodeURIComponent(src),
+        ];
+        let r = null;
+        const codes = [];
+        for (const target of candidates) {
+          try {
+            const candidate = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0', Range: 'bytes=0-' } });
+            codes.push(String(candidate.status));
+            if (candidate.ok && candidate.body) { r = candidate; break; }
+          } catch (e) {
+            codes.push('ERR');
+          }
+        }
+        if (!r || !r.body) throw httpError(502, 'Ses akisi alinamadi (' + codes.join('/') + ').');
+        await pipeline(Readable.fromWeb(r.body), fs.createWriteStream(inFile));
+        await new Promise((resolve, reject) => {
+          const p = spawn('ffmpeg', ['-y', '-i', inFile, '-vn', '-c:a', 'libmp3lame', '-q:a', '2', cacheFile]);
+          let err = '';
+          p.stderr.on('data', (d) => { if (err.length < 8000) err += d.toString(); });
+          const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch (_) {} reject(httpError(504, 'MP3 donusturme uzun surdu.')); }, JOB_TIMEOUT);
+          p.on('error', (e) => { clearTimeout(timer); reject(e); });
+          p.on('close', (code) => {
+            clearTimeout(timer);
+            if (code === 0) return resolve();
+            reject(httpError(502, 'MP3 donusturme basarisiz: ' + err.slice(-300)));
+          });
+        });
+      }
+      const size = fs.statSync(cacheFile).size;
+      cors(res, 200, {
+        'Content-Type': 'audio/mpeg',
+        'Content-Length': size,
+        'Content-Disposition': `attachment; filename="${title}.mp3"; filename*=UTF-8''${encodeURIComponent(title)}.mp3`,
+      });
+      const stream = fs.createReadStream(cacheFile);
       stream.pipe(res);
       res.on('close', () => { try { stream.destroy(); } catch (_) {} cleanup(prefix); });
     } catch (e) {
@@ -573,7 +748,7 @@ const server = http.createServer(async (req, res) => {
     let bestErr = null;
     let successMethod = '';
     for (const a of attempts) {
-      if (Date.now() - started > 2 * 60 * 1000) break;
+      if (Date.now() - started > 90 * 1000) break;
       const args = [...COMMON];
       if (a.pot) args.push(...POT_ARGS);
       if (a.client) args.push('--extractor-args', `youtube:player_client=${a.client}`);
