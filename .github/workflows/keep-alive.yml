@@ -1,0 +1,29 @@
+name: Render motorunu sıcak tut
+
+on:
+  schedule:
+    # Render free servisleri ~15 dk hareketsizlikten sonra uyur.
+    # 10 dk'da bir ping, kullanıcının ilk tıklamasındaki soğuk başlamayı önler.
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping engine
+        run: |
+          curl -fsS --retry 3 --retry-delay 2 https://yt-download-engine.onrender.com/ping
+
+  # İsteğe bağlı: Render Dashboard > Deploy Hook adresini
+  # Repository Secrets > RENDER_DEPLOY_HOOK olarak ekle.
+  # Sonra bu dosyaya push yaptığında Render otomatik yeniden dağıtır.
+  deploy:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+    steps:
+      - name: Trigger Render deploy
+        if: env.HOOK != ''
+        run: curl -fsS -X POST "$HOOK"
