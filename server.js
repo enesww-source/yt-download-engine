@@ -19,9 +19,9 @@ const crypto = require('crypto');
 
 // Hangi surumun calistigini logdan tek bakista anlamak icin.
 try {
-  console.log(`yt-engine v18 starting (server.js bytes=${fs.statSync(__filename).size})`);
+  console.log(`yt-engine v19 starting (server.js bytes=${fs.statSync(__filename).size})`);
 } catch (_) {
-  console.log('yt-engine v18 starting');
+  console.log('yt-engine v19 starting');
 }
 process.on('uncaughtException', (e) => console.error('UNCAUGHT', e && e.stack || e));
 process.on('unhandledRejection', (e) => console.error('UNHANDLED', e && e.stack || e));
@@ -233,7 +233,7 @@ const server = http.createServer(async (req, res) => {
     cors(res, 200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({
       ok: true,
-      version: 16,
+      version: 19,
       uptime: process.uptime(),
       secret: !!SECRET,
       cookie: fs.existsSync(COOKIE_FILE),
@@ -295,16 +295,7 @@ const server = http.createServer(async (req, res) => {
       await acquire();
       slot = true;
       const outFile = prefix + (mp3Mode ? '.mp3' : '.mp4');
-      await new Promise((resolve, reject) => {
-        const ffmpegArgs = mp3Mode
-          ? ['-y', '-f', 'mp4', '-i', inFile, '-vn', '-c:a', 'libmp3lame', '-q:a', '2', outFile]
-          : [
-              '-y', '-f', 'mp4', '-i', prefix + '.video.bin', '-f', 'mp4', '-i', inFile,
-              '-map', '0:v:0', '-map', '1:a:0',
-              '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '0', '-crf', '26',
-              '-profile:v', 'baseline', '-level', '3.1', '-pix_fmt', 'yuv420p',
-              '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-shortest', outFile,
-            ];
+      const runFfmpeg = (ffmpegArgs) => new Promise((resolve, reject) => {
         const p = spawn('ffmpeg', ffmpegArgs);
         let err = '';
         p.stderr.on('data', (d) => { if (err.length < 8000) err += d.toString(); });
@@ -316,6 +307,30 @@ const server = http.createServer(async (req, res) => {
           reject(httpError(502, 'Donusturme basarisiz: ' + err.slice(-300)));
         });
       });
+      if (mp3Mode) {
+        await runFfmpeg(['-y', '-f', 'mp4', '-i', inFile, '-vn', '-c:a', 'libmp3lame', '-q:a', '2', outFile]);
+      } else {
+        // Önce kopyala: AVC+AAC akışlarda yeniden kodlama gerekmez, birleştirme
+        // saniyeler sürer. Kodek uyuşmazsa eski yavaş yola düş.
+        const copyArgs = [
+          '-y', '-f', 'mp4', '-i', prefix + '.video.bin', '-f', 'mp4', '-i', inFile,
+          '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy',
+          '-movflags', '+faststart', '-shortest', outFile,
+        ];
+        try {
+          await runFfmpeg(copyArgs);
+        } catch (copyErr) {
+          console.error('copy birleştirme başarısız, yeniden kodlanıyor:', copyErr.message);
+          try { fs.unlinkSync(outFile); } catch (_) {}
+          await runFfmpeg([
+            '-y', '-f', 'mp4', '-i', prefix + '.video.bin', '-f', 'mp4', '-i', inFile,
+            '-map', '0:v:0', '-map', '1:a:0',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '0', '-crf', '26',
+            '-profile:v', 'baseline', '-level', '3.1', '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-shortest', outFile,
+          ]);
+        }
+      }
       const size = fs.statSync(outFile).size;
       cors(res, 200, {
         'Content-Type': mp3Mode ? 'audio/mpeg' : 'video/mp4',
@@ -621,4 +636,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log('download engine v18 ready on ' + PORT));
+server.listen(PORT, '0.0.0.0', () => console.log('download engine v19 ready on ' + PORT));
