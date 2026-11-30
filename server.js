@@ -19,9 +19,9 @@ const crypto = require('crypto');
 
 // Hangi surumun calistigini logdan tek bakista anlamak icin.
 try {
-  console.log(`yt-engine v16 starting (server.js bytes=${fs.statSync(__filename).size})`);
+  console.log(`yt-engine v17 starting (server.js bytes=${fs.statSync(__filename).size})`);
 } catch (_) {
-  console.log('yt-engine v16 starting');
+  console.log('yt-engine v17 starting');
 }
 process.on('uncaughtException', (e) => console.error('UNCAUGHT', e && e.stack || e));
 process.on('unhandledRejection', (e) => console.error('UNHANDLED', e && e.stack || e));
@@ -523,15 +523,23 @@ const server = http.createServer(async (req, res) => {
 
     const out = ['-o', `${prefix}.%(ext)s`, `https://www.youtube.com/watch?v=${id}`];
     const formatArgs = mode === 'audio'
-      ? ['-f', 'bestaudio/best', '--extract-audio', '--audio-format', 'mp3', '--audio-quality', '0']
-      : [
-          // Görüntü + sesi tek MP4'te birleştir; oynatıcılar sorunsuz açsın.
-          // -c copy ile yeniden kodlama yok → hızlı.
-          '-f', `${itag}+140`,
-          '--merge-output-format', 'mp4',
-          '--postprocessor-args', 'ffmpeg:-c copy -movflags +faststart',
-          '--concurrent-fragments', '8',
-        ];
+      // q:a 0 yerine 2: yaklaşık 190 kbps VBR, kalite farkı duyulmaz ama
+      // kodlama belirgin şekilde hızlı ve dosya daha küçük olur.
+      ? ['-f', 'bestaudio/best', '--extract-audio', '--audio-format', 'mp3', '--audio-quality', '2']
+      : (() => {
+          // Sesli tek dosya (progressive) formatlarda ikinci ses akışını
+          // indirmeye gerek yok. Diğerlerinde 140 yoksa bestaudio'ya düş.
+          const progressive = [18, 22, 36, 43, 82, 83, 84, 85, 100, 101, 102].includes(itagRaw);
+          const selector = progressive
+            ? String(itagRaw)
+            : `${itagRaw}+140/${itagRaw}+bestaudio/${itagRaw}/best`;
+          return [
+            '-f', selector,
+            '--merge-output-format', 'mp4',
+            '--postprocessor-args', 'ffmpeg:-c copy -movflags +faststart',
+            '--concurrent-fragments', '8',
+          ];
+        })();
 
     const started = Date.now();
     let lastErr = null;
@@ -577,7 +585,8 @@ const server = http.createServer(async (req, res) => {
     if (!size) throw httpError(502, 'Dosya bos olustu.');
 
     const asciiName = title.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '') || 'video';
-    const utfName = encodeURIComponent(title).replace(/['()]/g, escape);
+    const utfName = encodeURIComponent(title)
+      .replace(/['()]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
     const contentType = mode === 'audio'
       ? 'audio/mpeg'
       : (ext === 'm4a' ? 'audio/mp4' : ext === 'webm' ? 'video/webm' : 'video/mp4');
@@ -611,4 +620,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log('download engine v16 ready on ' + PORT));
+server.listen(PORT, '0.0.0.0', () => console.log('download engine v17 ready on ' + PORT));
