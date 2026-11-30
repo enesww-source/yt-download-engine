@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Ucretsiz Render/Railway/HF Spaces icin indirme motoru.
  * yt-dlp + ffmpeg + PO token provider ayni IP'de calisir.
  *
@@ -19,9 +19,9 @@ const crypto = require('crypto');
 
 // Hangi surumun calistigini logdan tek bakista anlamak icin.
 try {
-  console.log(`yt-engine v17 starting (server.js bytes=${fs.statSync(__filename).size})`);
+  console.log(`yt-engine v18 starting (server.js bytes=${fs.statSync(__filename).size})`);
 } catch (_) {
-  console.log('yt-engine v17 starting');
+  console.log('yt-engine v18 starting');
 }
 process.on('uncaughtException', (e) => console.error('UNCAUGHT', e && e.stack || e));
 process.on('unhandledRejection', (e) => console.error('UNHANDLED', e && e.stack || e));
@@ -262,7 +262,7 @@ const server = http.createServer(async (req, res) => {
     }));
   }
 
-  // Tarayıcı medyayı kendi ağından indirip buraya POST eder; ffmpeg uyumlu MP4 üretir.
+  // TarayÄ±cÄ± medyayÄ± kendi aÄŸÄ±ndan indirip buraya POST eder; ffmpeg uyumlu MP4 Ã¼retir.
   if (u.pathname === '/compatupload' && req.method === 'POST') {
     const ip = clientIp(req);
     try {
@@ -339,8 +339,8 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Windows Media Player / Explorer için uyumlu MP4: Baseline H.264 + AAC + faststart.
-  // Varsayılan /download akışını etkilemez; sadece bu uç ffmpeg kullanır.
+  // Windows Media Player / Explorer iÃ§in uyumlu MP4: Baseline H.264 + AAC + faststart.
+  // VarsayÄ±lan /download akÄ±ÅŸÄ±nÄ± etkilemez; sadece bu uÃ§ ffmpeg kullanÄ±r.
   if (u.pathname === '/compat') {
     const ip = clientIp(req);
     try {
@@ -402,7 +402,7 @@ const server = http.createServer(async (req, res) => {
               codes.push('ERR');
             }
           }
-          if (!r || !r.body) throw httpError(502, 'Medya alınamadı (' + codes.join('/') + ').');
+          if (!r || !r.body) throw httpError(502, 'Medya alÄ±namadÄ± (' + codes.join('/') + ').');
           await pipeline(Readable.fromWeb(r.body), fs.createWriteStream(file));
         }));
       }
@@ -430,7 +430,7 @@ const server = http.createServer(async (req, res) => {
           reject(httpError(502, 'Donusturme basarisiz: ' + err.slice(-300)));
         });
         });
-        // Sonraki indirmeler için önbelleğe al (6 saat).
+        // Sonraki indirmeler iÃ§in Ã¶nbelleÄŸe al (6 saat).
         try {
           if (!fs.existsSync(cacheFile)) fs.renameSync(outFile, cacheFile);
         } catch (_) {}
@@ -523,12 +523,12 @@ const server = http.createServer(async (req, res) => {
 
     const out = ['-o', `${prefix}.%(ext)s`, `https://www.youtube.com/watch?v=${id}`];
     const formatArgs = mode === 'audio'
-      // q:a 0 yerine 2: yaklaşık 190 kbps VBR, kalite farkı duyulmaz ama
-      // kodlama belirgin şekilde hızlı ve dosya daha küçük olur.
+      // q:a 0 yerine 2: yaklaÅŸÄ±k 190 kbps VBR, kalite farkÄ± duyulmaz ama
+      // kodlama belirgin ÅŸekilde hÄ±zlÄ± ve dosya daha kÃ¼Ã§Ã¼k olur.
       ? ['-f', 'bestaudio/best', '--extract-audio', '--audio-format', 'mp3', '--audio-quality', '2']
       : (() => {
-          // Sesli tek dosya (progressive) formatlarda ikinci ses akışını
-          // indirmeye gerek yok. Diğerlerinde 140 yoksa bestaudio'ya düş.
+          // Sesli tek dosya (progressive) formatlarda ikinci ses akÄ±ÅŸÄ±nÄ±
+          // indirmeye gerek yok. DiÄŸerlerinde 140 yoksa bestaudio'ya dÃ¼ÅŸ.
           const progressive = [18, 22, 36, 43, 82, 83, 84, 85, 100, 101, 102].includes(itagRaw);
           const selector = progressive
             ? String(itagRaw)
@@ -561,9 +561,10 @@ const server = http.createServer(async (req, res) => {
         break;
       } catch (e) {
         lastErr = e;
-        // YouTube 429 / bot / kalici hata verirse diger denemeler sadece
-        // beklemeyi uzatir; hemen net mesajla don.
-        if (/dogrulayamadi|not a bot|hiz siniri|Video ozel|mevcut degil/i.test(String(e.message))) {
+        // Bot doÄŸrulamasÄ± ilk (Ã§erezsiz) denemede gelebilir; Ã§erezli
+        // kombinasyonlarÄ±n hÃ¢lÃ¢ denenebilmesi iÃ§in burada Ã§Ä±kÄ±lmaz.
+        // Sadece kesin hatalarda erkenden dÃ¶n.
+        if (/hiz siniri|Video ozel|mevcut degil/i.test(String(e.message))) {
           bestErr = e;
           break;
         }
@@ -620,4 +621,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log('download engine v17 ready on ' + PORT));
+server.listen(PORT, '0.0.0.0', () => console.log('download engine v18 ready on ' + PORT));
