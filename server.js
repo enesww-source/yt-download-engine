@@ -19,9 +19,9 @@ const crypto = require('crypto');
 
 // Hangi surumun calistigini logdan tek bakista anlamak icin.
 try {
-  console.log(`yt-engine v19 starting (server.js bytes=${fs.statSync(__filename).size})`);
+  console.log(`yt-engine v20 starting (server.js bytes=${fs.statSync(__filename).size})`);
 } catch (_) {
-  console.log('yt-engine v19 starting');
+  console.log('yt-engine v20 starting');
 }
 process.on('uncaughtException', (e) => console.error('UNCAUGHT', e && e.stack || e));
 process.on('unhandledRejection', (e) => console.error('UNHANDLED', e && e.stack || e));
@@ -233,7 +233,7 @@ const server = http.createServer(async (req, res) => {
     cors(res, 200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({
       ok: true,
-      version: 19,
+      version: 20,
       uptime: process.uptime(),
       secret: !!SECRET,
       cookie: fs.existsSync(COOKIE_FILE),
@@ -423,28 +423,40 @@ const server = http.createServer(async (req, res) => {
       }
       const outFile = cacheFresh ? cacheFile : prefix + '.compat.mp4';
       if (!cacheFresh) {
-        await new Promise((resolve, reject) => {
-        const p = spawn('ffmpeg', [
-          '-y', '-i', prefix + '.v.mp4', '-i', prefix + '.a.m4a',
-          '-map', '0:v:0', '-map', '1:a:0',
-          '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '0', '-crf', '26',
-          '-profile:v', 'baseline', '-level', '3.1',
-          '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k',
-          '-movflags', '+faststart', '-shortest', outFile,
-        ]);
-        let err = '';
-        p.stderr.on('data', (d) => { if (err.length < 8000) err += d.toString(); });
-        const timer = setTimeout(() => {
-          try { p.kill('SIGKILL'); } catch (_) {}
-          reject(httpError(504, 'Donusturme cok uzun surdu.'));
-        }, JOB_TIMEOUT);
-        p.on('error', (e) => { clearTimeout(timer); reject(e); });
-        p.on('close', (code) => {
-          clearTimeout(timer);
-          if (code === 0) return resolve();
-          reject(httpError(502, 'Donusturme basarisiz: ' + err.slice(-300)));
+        const runFfmpeg = (args) => new Promise((resolve, reject) => {
+          const p = spawn('ffmpeg', args);
+          let err = '';
+          p.stderr.on('data', (d) => { if (err.length < 8000) err += d.toString(); });
+          const timer = setTimeout(() => {
+            try { p.kill('SIGKILL'); } catch (_) {}
+            reject(httpError(504, 'Donusturme cok uzun surdu.'));
+          }, JOB_TIMEOUT);
+          p.on('error', (e) => { clearTimeout(timer); reject(e); });
+          p.on('close', (code) => {
+            clearTimeout(timer);
+            if (code === 0) return resolve();
+            reject(httpError(502, 'Donusturme basarisiz: ' + err.slice(-300)));
+          });
         });
-        });
+        // Önce kopyala (yeniden kodlama yok); uyumsuz kodeklerde eski yola düş.
+        try {
+          await runFfmpeg([
+            '-y', '-i', prefix + '.v.mp4', '-i', prefix + '.a.m4a',
+            '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy',
+            '-movflags', '+faststart', '-shortest', outFile,
+          ]);
+        } catch (copyErr) {
+          console.error('compat copy basarisiz, yeniden kodlaniyor:', copyErr.message);
+          try { fs.unlinkSync(outFile); } catch (_) {}
+          await runFfmpeg([
+            '-y', '-i', prefix + '.v.mp4', '-i', prefix + '.a.m4a',
+            '-map', '0:v:0', '-map', '1:a:0',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '0', '-crf', '26',
+            '-profile:v', 'baseline', '-level', '3.1',
+            '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k',
+            '-movflags', '+faststart', '-shortest', outFile,
+          ]);
+        }
         // Sonraki indirmeler iÃ§in Ã¶nbelleÄŸe al (6 saat).
         try {
           if (!fs.existsSync(cacheFile)) fs.renameSync(outFile, cacheFile);
@@ -636,4 +648,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log('download engine v19 ready on ' + PORT));
+server.listen(PORT, '0.0.0.0', () => console.log('download engine v20 ready on ' + PORT));
