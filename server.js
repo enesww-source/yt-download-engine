@@ -300,16 +300,22 @@ async function fetchMediaFast(remote, file, fileItag, id, workerBase) {
   }
   const { pipeline } = require('stream/promises');
   const { Readable } = require('stream');
+  // Cloudflare Worker, Googlevideo akışını kendi IP'sinden aldığı için en
+  // güvenilir aday. Doğrudan istek Render IP'sine bağlı olduğundan bazen
+  // hiç yanıt vermeden asılı kalıyor; 20 sn zaman aşımı şart.
   const candidates = [
-    remote,
     'https://yt-media-proxy.sms-onay.workers.dev/streamurl?url=' + encodeURIComponent(remote),
+    remote,
     `https://yt.chocolatemoo53.com/latest_version?id=${encodeURIComponent(id)}&itag=${Number(fileItag)}`,
   ];
   let r = null;
   const codes = [];
   for (const target of candidates) {
     try {
-      const candidate = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0', Range: 'bytes=0-' } });
+      const candidate = await fetch(target, {
+        headers: { 'User-Agent': 'Mozilla/5.0', Range: 'bytes=0-' },
+        signal: AbortSignal.timeout(20000),
+      });
       codes.push(String(candidate.status));
       if (candidate.ok && candidate.body) { r = candidate; break; }
     } catch (e) {
@@ -635,14 +641,17 @@ const server = http.createServer(async (req, res) => {
       if (!fresh) {
         const inFile = prefix + '.m4a';
         const candidates = [
-          src,
           'https://yt-media-proxy.sms-onay.workers.dev/streamurl?url=' + encodeURIComponent(src),
+          src,
         ];
         let r = null;
         const codes = [];
         for (const target of candidates) {
           try {
-            const candidate = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0', Range: 'bytes=0-' } });
+            const candidate = await fetch(target, {
+              headers: { 'User-Agent': 'Mozilla/5.0', Range: 'bytes=0-' },
+              signal: AbortSignal.timeout(20000),
+            });
             codes.push(String(candidate.status));
             if (candidate.ok && candidate.body) { r = candidate; break; }
           } catch (e) {
