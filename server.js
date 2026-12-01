@@ -80,6 +80,31 @@ function safeName(name) {
     .slice(0, 80) || 'video';
 }
 
+/**
+ * Invidious (chocolatemoo53) akış adresini gerçek googlevideo adresine çevirir.
+ * Invidious URL'sinde hedef sunucu `host=` parametresinde gelir; Worker yalnızca
+ * *.googlevideo.com adreslerini kabul ettiği için bu dönüşüm olmadan medya
+ * alınamıyor ve /compat 502 ("Medya alinamadi ERR/400/ERR") döndürüyordu.
+ */
+function normalizeMediaUrl(raw) {
+  try {
+    const s = String(raw || '');
+    if (!s) return s;
+    const x = new URL(s);
+    if (x.protocol === 'https:' && /^(?:[\w-]+\.)?chocolatemoo53\.com$/.test(x.hostname)) {
+      const host = String(x.searchParams.get('host') || '');
+      if (/^[A-Za-z0-9.-]+\.googlevideo\.com$/.test(host)) {
+        const out = new URL('https://' + host + (x.pathname || '/videoplayback'));
+        x.searchParams.forEach((value, key) => {
+          if (!['host', 'issuer', 'local', 'region'].includes(key)) out.searchParams.set(key, value);
+        });
+        return out.toString();
+      }
+    }
+  } catch (_) {}
+  return String(raw || '');
+}
+
 function clientIp(req) {
   const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
   return fwd || (req.socket && req.socket.remoteAddress) || 'unknown';
@@ -224,6 +249,7 @@ function cleanup(prefix) {
  * Herhangi bir sorunda tek bağlantılı eski yola (doğrudan/worker/Invidious) düşer.
  */
 async function fetchMediaFast(remote, file, fileItag, id, workerBase) {
+  remote = normalizeMediaUrl(remote);
   if (workerBase) {
     try {
       const base = workerBase.replace(/\/+$/, '');
@@ -444,8 +470,8 @@ const server = http.createServer(async (req, res) => {
     const itag = Number(u.searchParams.get('itag') || 0);
     const ai = Number(u.searchParams.get('ai') || 140) || 140;
     const token = u.searchParams.get('token') || '';
-    const vu = u.searchParams.get('vu') || '';
-    const au = u.searchParams.get('au') || '';
+    const vu = normalizeMediaUrl(u.searchParams.get('vu') || '');
+    const au = normalizeMediaUrl(u.searchParams.get('au') || '');
     const title = safeName(u.searchParams.get('title') || 'video');
     // Paralel Range yolu yalnızca istemci açıkça güvenli bir worker adresi
     // verdiğinde denenir; varsayılan olarak tek bağlantılı kesin yol kullanılır.
@@ -574,7 +600,7 @@ const server = http.createServer(async (req, res) => {
     }
     const id = (u.searchParams.get('id') || '').trim();
     const token = u.searchParams.get('token') || '';
-    const src = u.searchParams.get('u') || '';
+    const src = normalizeMediaUrl(u.searchParams.get('u') || '');
     const title = safeName(u.searchParams.get('title') || 'ses');
     const mediaUrlOk = (s) => {
       try {
